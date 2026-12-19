@@ -55,7 +55,11 @@ def render_summary(summary: ProviderSummary, max_observed: int, details: bool = 
         status = status_for_rate_limits(summary.rate_limits)
         if is_stale(summary.snapshot_timestamp):
             status = "STALE SNAPSHOT"
+        if summary.quota_error:
+            status = "UPDATE FAILED"
         title = summary.name.upper()
+        if summary.name.lower() == "codex":
+            title = "CHATGPT / CODEX"
         if summary.plan_type:
             title = f"{title}    plan: {summary.plan_type}"
         lines = [paint(title, "bold", color), "-" * 76, f"Status      {paint_status(status, color)}"]
@@ -68,6 +72,8 @@ def render_summary(summary: ProviderSummary, max_observed: int, details: bool = 
         lines.append(f"Quota Read  {paint_age(fmt_age(summary.snapshot_timestamp), color)}")
         if summary.source_status:
             lines.append(f"Source      {paint_source_status(summary.source_status, color)}")
+        if summary.credit_balance is not None:
+            lines.append(f"Credits     {summary.credit_balance} balance")
         if has_available_reset_credits(summary.reset_credits):
             lines.extend(render_reset_credits(summary.reset_credits, color))
             if details and summary.reset_credit_source:

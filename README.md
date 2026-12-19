@@ -1,14 +1,16 @@
 # AI Usage Monitor
 
-Local terminal monitor for Claude Code and Codex usage limits, token activity, reset times, burn rate, and data freshness.
+Local terminal monitor for Claude Code quota, shared ChatGPT/Codex allowance, local token activity, reset times, burn rate, and data freshness.
 
-Default usage is optimized for one-person local operation. Claude Code quota percentages are read from the Claude Code OAuth usage endpoint by default when using `run.cmd` (Windows) or `run.command` (macOS); token details are read from local files. The OAuth token is never printed, saved, or cached.
+Designed for local use. `run.cmd` (Windows) and `run.command` (macOS) enable Claude online quota and shared ChatGPT/Codex quota by default. Token activity remains local Claude Code/Codex data. Shared quota requires an installed Codex CLI signed in with ChatGPT; the CLI manages its credentials, and the monitor does not put OAuth tokens in its quota cache.
 
 ## English
 
 ### Version
 
-Current version: `1.1.4`
+Current version: `1.2.0`
+
+`1.2.0` adds online reads of the shared ChatGPT/Codex allowance, so quota can update while local Codex conversations are idle. It uses the installed Codex CLI's documented `account/rateLimits/read` method with a 60-second cache, CLI-managed authentication refresh, and retry backoff. Local token metrics and reported credit balances remain separate from quota percentages.
 
 `1.1.4` fixes the Claude quota-end prediction and the `quota changed` age. The Claude online usage endpoint returns `resets_at` with sub-second jitter on every fetch, and the monitor compared reset times exactly, so earlier snapshots never matched the current window: the predicted end was never shown and `quota changed` reported the latest fetch instead of when the percentage actually moved. Reset times are now compared to the minute.
 
@@ -31,24 +33,25 @@ This monitor prioritizes accurate remaining quota over guessed token limits.
 | Show remaining percentage first | The main question during work is how much usable quota is left. |
 | Use provider-reported quota data when available | Subscription limits are not reliably inferable from local token counts. |
 | Keep token details local | Tokens, breakdown, burn rate, and activity can be read from local session/transcript files without calling model APIs. |
-| Cache Claude online quota briefly | The quota endpoint is not a model call, but polling it every redraw is unnecessary. |
+| Cache online quota briefly | Quota reads are not model calls; polling on every redraw is unnecessary. |
 | Label stale data clearly | Old quota snapshots are useful only when the UI makes their age visible. |
 
 ### What It Shows
 
 | Item | Meaning |
 | --- | --- |
-| `Status` | Overall risk state from provider quota snapshots, or `STALE SNAPSHOT` when quota data is old. It does not include `Projected`. |
+| `Status` | Quota risk, `STALE SNAPSHOT` for old data, or `UPDATE FAILED` when shared quota is displayed after a failed online read. It does not include `Projected`. |
 | `5 hours` | Remaining and used percentage for the short usage window, plus reset time. |
 | `1 week` | Remaining and used percentage for the weekly usage window, plus reset time. |
-| `Projected` | Codex 5-hour supplemental line. It usually mirrors `5 hours` as `from quota`, and switches to `from token_count` only when local token activity appears ahead of quota updates. |
+| `Projected` | Local Codex quota fallback only. It mirrors `5 hours` or adds a bounded token-based estimate; it is not applied to online shared quota. |
 | `Predicted End` | Estimated time to reach 100% at the current rate, when enough history exists. |
 | `Burn Rate` | Observed tokens per minute. |
 | `Breakdown` | Input, output, cache creation, and cache read tokens. |
-| `Tokens` | Observed local tokens for the active source. |
+| `Tokens` | Observed local Claude Code/Codex tokens for the active source. This is not total ChatGPT activity or a billing total. |
 | `Activity` | Last token activity time and number of parsed events. |
 | `Quota Read` | Age of the quota snapshot read by the monitor. This can be fresh even when the value itself has not changed. |
 | `Source` | Freshness of quota and token sources, including `quota changed`, `token_count`, `transcript`, and `file updated`. |
+| `Credits` | Service-reported credit balance when supplied. Separate from quota percentages and earned reset credits. |
 | `Reset Credits` | Codex supplemental lines shown only when available reset credits are found, with each credit's granted and expiration times. |
 
 ### Example Output
@@ -58,14 +61,14 @@ The following example uses dummy data only, including reset-credit counts and ti
 ```text
 AI LIMIT MONITOR
 ============================================================================
-mode: WATCH    updated: 2026-06-04T12:30:00+09:00    refresh: 15s normal
+mode: WATCH    updated: 2031-01-10T12:30:00+09:00    refresh: 15s normal
 rate limit percentages use the freshest provider quota snapshot available
 
 CLAUDE CODE    plan: pro
 ----------------------------------------------------------------------------
 Status      WATCH
 5 hours     [##########------------------------]  30% left   70% used   reset 13:40
-1 week      [####################--------------]  60% left   40% used   reset Jun 05
+1 week      [####################--------------]  60% left   40% used   reset Jan 11
 Predicted End 5 hours: after reset
 Burn Rate   12,480 tokens/min
 Breakdown   in 120,000 | out 18,400 | cache new 32,000 | cache read 410,000
@@ -74,19 +77,19 @@ Activity    last 12:29 | events 42
 Quota Read  15s ago
 Source      rate_limits online | quota changed 1m ago | context local transcript | transcript 20s ago
 
-CODEX    plan: plus
+CHATGPT / CODEX    plan: plus
 ----------------------------------------------------------------------------
 Status      OK
-5 hours     [#############---------------------]  38% left   62% used   reset 20:58
-Projected   [#############---------------------]  ~38% left   ~62% used   from quota
-1 week      [##########################--------]  75% left   25% used   reset Jun 11
-Predicted End 5 hours: 18:25
+5 hours     [#############---------------------]  38% left   62% used   reset 16:58
+1 week      [##########################--------]  75% left   25% used   reset Jan 17
+Predicted End 5 hours: 15:25
 Burn Rate   24,900 tokens/min
 Breakdown   in 850,000 | out 26,000 | cache new 0 | cache read 1,200,000
 Tokens      2,076,000 observed
 Activity    last 12:29 | events 128
 Quota Read  12s ago
-Source      quota changed 1m ago | token_count 12s ago | file updated 3s ago
+Source      ChatGPT + Codex shared quota online | quota changed 1m ago | token_count 12s ago | file updated 3s ago
+Credits     25.0 balance
 Reset Credits 2 available
   #1  granted 2031-01-01 09:00:00 +0900 | expires 2031-02-01 09:00:00 +0900
   #2  granted 2031-01-05 18:30:00 +0900 | expires 2031-02-05 18:30:00 +0900
@@ -94,17 +97,18 @@ Reset Credits 2 available
 
 ### Data Sources
 
-| Feature | Claude Code source | Codex source | Why this source |
+| Feature | Claude Code source | ChatGPT/Codex source | Why this source |
 | --- | --- | --- | --- |
-| 5-hour quota percentage | `https://api.anthropic.com/api/oauth/usage` using the local Claude Code OAuth session | Codex local session files, `token_count.rate_limits` window classified as 5-hour by its length | Quota percentages must come from provider-reported account/session data. Local token totals alone cannot reproduce subscription limits. |
-| Weekly quota percentage | Same Claude usage endpoint, `seven_day` | Codex local session files, `token_count.rate_limits` window classified as weekly by its length | Weekly limits are account-window limits, not raw transcript totals. Codex's `primary`/`secondary` keys do not reliably identify which window is which, so the monitor classifies each window by its actual length (`window_minutes`) rather than trusting the key it arrived under. |
-| Reset time | Claude usage endpoint `resets_at` | Codex local `rate_limits.*.resets_at` | Reset timestamps are emitted with provider quota snapshots. |
+| 5-hour quota percentage | `https://api.anthropic.com/api/oauth/usage` using the local Claude Code OAuth session | Online `account/rateLimits/read`, 300-minute window; local session fallback | Quota percentages must come from provider-reported account/session data. Local token totals alone cannot reproduce subscription limits. |
+| Weekly quota percentage | Same Claude usage endpoint, `seven_day` | Online `account/rateLimits/read`, 10080-minute window; local session fallback | Weekly limits are account-window limits, not raw transcript totals. The monitor identifies windows by duration; `primary`/`secondary` slot names alone do not identify the period. |
+| Reset time | Claude usage endpoint `resets_at` | Online `resetsAt`; local snapshot fallback | Reset timestamps are emitted with provider quota snapshots. |
 | Token breakdown | Claude Code transcript files, plus statusLine context when present | Codex `token_count.info.total_token_usage` and usage records | These local files are the most direct low-cost source for active token activity. |
 | Burn rate | Local timestamped Claude transcript/statusLine history | Local timestamped Codex session events | Burn rate needs multiple local observations; it does not require an online quota call. |
-| Plan label | Claude Code credentials metadata when available | Codex local rate-limit snapshot when available | Plan labels are informational only and should not be guessed. |
-| Projected quota | Not used | Codex 5-hour cumulative `token_count` delta after the last unchanged quota percentage, gated by staleness and token movement | Codex may update token activity earlier than quota percentage. The estimate is only a lag-compensation line, never a replacement for the official quota row. Weekly projection is avoided because current-session token deltas can overstate account-wide weekly movement. |
+| Plan label | Claude Code credentials metadata when available | Online plan; local snapshot fallback | Plan labels are informational only and should not be guessed. |
+| Projected quota | Not used | Local quota fallback only: Codex cumulative `token_count` delta, gated by staleness and token movement | Supplemental local estimate, never a replacement for online shared quota. Weekly quota is not projected. |
+| Credit balance | Not used | `account/rateLimits/read` credit balance, when returned | Keep reported balances separate from allowance percentages and reset credits. |
 | Reset credits | Not used | Optional ChatGPT account reset-credit endpoint, sanitized and cached | Reset credits are not quota windows. They are displayed separately and are never used to alter remaining percentage. |
-| Freshness | Online cache age, statusLine capture age, transcript age | Token event age and session file mtime | Freshness explains whether the displayed data is live, cached, or stale. |
+| Freshness | Online cache age, statusLine capture age, transcript age | Successful online-read time; local token event age and session file mtime | Freshness explains whether the displayed data is live, cached, or stale. |
 
 ### Extraction Logic
 
@@ -114,7 +118,8 @@ Reset Credits 2 available
 - Claude token totals are taken from the latest active transcript source after local transcript parsing.
 - Codex token totals prefer the latest cumulative `token_count.info.total_token_usage` from the active session file. This avoids summing old sessions into the current display.
 - Claude quota snapshots prefer the online usage endpoint. Local statusLine `rate_limits` are fallback data when online quota is unavailable.
-- Quota snapshots are extracted from provider-emitted `rate_limits`; manual token limits are not used for subscription quota percentages.
+- Shared ChatGPT/Codex quota prefers online snapshots, then the last successful online cache, then local Codex snapshots if no online snapshot is available.
+- Subscription quota percentages use provider-reported windows, not manual token limits.
 
 ### Claude Online Usage
 
@@ -164,9 +169,27 @@ scripts\diagnose_claude_statusline.cmd
 
 The statusLine capture and diagnostic scripts are Windows-only (`.cmd`). On macOS, Claude quota comes from the online usage endpoint only.
 
-### Codex Data Flow
+### ChatGPT / Codex Data Flow
 
-Codex is read from local session JSONL files:
+For accounts with a [shared ChatGPT/Codex allowance](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits), online reads include consumption from both products. The monitor queries the installed Codex CLI through the documented [app-server account interface](https://learn.chatgpt.com/docs/app-server), without starting a conversation or model turn.
+
+The Codex CLI must be available as `codex` on `PATH` and signed in with the ChatGPT account whose quota you want to monitor. API-key-only authentication is not supported by this integration. The launchers enable online reads by default; direct module invocation requires `--codex-online-usage`.
+
+| Option | Behavior |
+| --- | --- |
+| `--codex-online-usage` | Enable shared account quota reads. |
+| `--no-codex-online-usage` | Use local Codex quota snapshots only; separate reset-credit lookup is unaffected. |
+| `--codex-online-ttl N` | Cache successful reads for N seconds; default 60. |
+
+On a cache miss, a short-lived stdio app-server reads account quota. The monitor requests CLI-managed authentication refresh on first use and after six hours while running, and retries once after an authentication error. The Codex CLI may update its own stored credentials; the monitor does not implement OAuth token refresh or put tokens in its quota cache.
+
+A failed read keeps the last successful value and timestamp, or falls back to local quota when no successful online snapshot exists. Failures appear in `Notes`; if quota is displayed, `Status` becomes `UPDATE FAILED`. Retry backoff persists across restarts: initially 300 seconds for rate limiting or 60 seconds for other failures, increasing up to one hour. Successful quota history is limited to 240 reads.
+
+Online quota does not add local token-based estimates or assume a refill just because a cached reset time has passed. Window availability depends on the account. `Credits` is the service-reported balance; `Reset Credits` are fetched separately and never change quota percentages.
+
+Live account reads and forced authentication refresh were validated, including reads after refresh. The refresh-interval path was exercised with an aged isolated cache. Launcher syntax was checked. Live validation does not cover every supported platform; a wall-clock six-hour refresh interval and recovery across natural credential expiry remain unverified.
+
+Token activity, breakdown, burn rate, and activity time still come from local Codex session JSONL files. They do not measure ChatGPT token activity or attribute shared allowance consumption to individual products:
 
 ```text
 Codex session directory
@@ -174,7 +197,7 @@ Codex session directory
 
 The monitor reads several fresh session candidates on every refresh, then prefers the active source's latest cumulative `token_count`. This avoids summing old sessions while increasing the chance of catching the active session. Codex account UI can still be ahead of local JSONL writes; `Source` shows `quota changed`, `token_count` age, and file update age so this lag is visible.
 
-`Projected` is always rendered for the Codex 5-hour window:
+`Projected` is a local-only fallback for the Codex 5-hour window. It is not applied to online shared quota:
 
 - `from quota`: the projected line mirrors the provider 5-hour quota because the provider value is fresh enough or local token movement is too small to justify compensation.
 - `from token_count`: the monitor adds a bounded local estimate when the 5-hour quota percentage has been unchanged for at least 3 minutes and cumulative `token_count` moved by at least 0.5 projected percentage points.
@@ -208,7 +231,7 @@ Profiles:
 | `slow` | 30 seconds |
 | `--refresh N` | Custom seconds |
 
-Claude online quota is cached for 150 seconds and Codex reset credits for 300 seconds by default, even though the terminal redraws every 15 seconds. Local Claude/Codex files are reread every redraw.
+Claude online quota is cached for 150 seconds, shared ChatGPT/Codex quota for 60 seconds, and Codex reset credits for 300 seconds by default, even though the terminal redraws every 15 seconds. Local Claude/Codex files are reread every redraw.
 
 ### Commands
 
@@ -233,7 +256,7 @@ run.cmd --once --full-scan
 Use fixture data:
 
 ```cmd
-run.cmd --once --no-claude-online-usage --no-codex-reset-credits --claude-path tests\fixtures\claude-statusline.json --codex-path tests\fixtures\codex
+run.cmd --once --no-claude-online-usage --no-codex-online-usage --no-codex-reset-credits --claude-path tests\fixtures\claude-statusline.json --codex-path tests\fixtures\codex
 ```
 
 JSON output:
@@ -260,7 +283,8 @@ Color rules are intentionally narrow:
 Run tests:
 
 ```cmd
-cmd.exe /c "set PYTHONPATH=src&& python tests\test_parser.py"
+cmd.exe /c "set PYTHONPATH=src&& python tests/test_parser.py"
+cmd.exe /c "set PYTHONPATH=src&& python -m unittest discover -s tests -p test_codex_online.py -v"
 ```
 
 ### Privacy And Limits
@@ -269,7 +293,7 @@ cmd.exe /c "set PYTHONPATH=src&& python tests\test_parser.py"
 - The Claude OAuth token is read only to call the usage endpoint and is not saved, printed, or cached.
 - The Claude online quota call is not a model inference call.
 - The Codex reset-credit lookup uses the existing local Codex OAuth session, caches only sanitized credit metadata, and does not change quota percentages.
-- Codex online/account usage endpoints are not used unless a stable local or official source is identified. Codex `Projected` is a local estimate and is labeled separately.
+- Shared quota uses the installed Codex CLI over stdio, without browser cookies or model calls. Only quota windows, plan, service-reported credit balance, successful-read times, and retry state are cached. Use `--no-codex-online-usage` for local-only quota or `--codex-online-ttl N` to change the cache duration. The 60-second default is provisional; the service's polling allowance is not published, and rate limiting triggers an increasing backoff.
 - Unknown or malformed local log records are skipped.
 
 ### License
@@ -280,7 +304,9 @@ MIT License. See `LICENSE`.
 
 ### バージョン
 
-現在のバージョン: `1.1.4`
+現在のバージョン: `1.2.0`
+
+`1.2.0` ではChatGPT/Codex共通利用枠のオンライン取得を追加しました。Codexのローカル会話が止まっていても残量を更新できます。インストール済みCodex CLIの公式 `account/rateLimits/read` を使い、60秒キャッシュ・CLIに任せる認証更新・再試行待機を備えます。ローカルトークンの指標とサービスが返すクレジット残高は、quotaの％と分けて扱います。
 
 `1.1.4` では Claude の枯渇予測と `quota changed` の経過時間を修正しました。Claude online usage endpoint は取得のたびに `resets_at` を1秒未満ずらして返しますが、モニターはリセット時刻を完全一致で比べていたため、過去のスナップショットが同じウィンドウと判定されず、予測が一度も表示されず、`quota changed` も％が実際に動いた時刻ではなく直近の取得時刻を示していました。リセット時刻を分単位で比べるようにしました。
 
@@ -303,24 +329,25 @@ MIT License. See `LICENSE`.
 | 残り％を先に表示 | 作業中に一番知りたいのは、あとどれだけ使えるかです。 |
 | 可能な限り provider が出す quota 値を使う | サブスクリプション上限は、ローカルの token 合計だけでは正確に再現できません。 |
 | token 詳細はローカルから読む | Tokens、Breakdown、Burn Rate、Activity はローカルの transcript/session から低負荷で取得できます。 |
-| Claude online quota は短時間キャッシュ | usage endpoint は model call ではありませんが、画面更新のたびに呼ぶ必要はありません。 |
+| オンライン残量は短時間キャッシュ | 残量照会はmodel callではありませんが、画面更新のたびに呼ぶ必要はありません。 |
 | 古いデータは明示 | 古い snapshot も、いつ取得したものかが分かるなら参考情報として使えます。 |
 
 ### 表示項目
 
 | 項目 | 意味 |
 | --- | --- |
-| `Status` | provider quota snapshot から見た状態。quota が古い場合は `STALE SNAPSHOT`。`Projected` は混ぜません。 |
+| `Status` | quotaのリスク状態、古い記録なら `STALE SNAPSHOT`、共通残量を表示できる状態でオンライン取得に失敗したら `UPDATE FAILED`。`Projected` は混ぜません。 |
 | `5 hours` | 5時間枠の残り％、使用済み％、reset 時刻。 |
 | `1 week` | 週間枠の残り％、使用済み％、reset 時刻。 |
-| `Projected` | Codex 5時間枠の補助行。通常は `from quota` として `5 hours` と同じ値を出し、local token activity が quota 更新より先行していると判断した場合だけ `from token_count` に切り替えます。 |
+| `Projected` | Codexのローカル残量を使うときの補助行。quotaと同じ値か、トークンに基づく上限付きの推定を表示します。オンライン共通残量には適用しません。 |
 | `Predicted End` | 現在の増加ペースで 100% に達する予測時刻。履歴が足りない場合は unavailable。 |
 | `Burn Rate` | 観測された tokens/min。 |
 | `Breakdown` | input、output、cache creation、cache read tokens。 |
-| `Tokens` | active source で観測されたローカルトークン数。 |
+| `Tokens` | active sourceで観測したClaude Code/Codexのローカルトークン数。ChatGPT全体の活動量や請求量ではありません。 |
 | `Activity` | 最終 token activity と parsed event 数。 |
 | `Quota Read` | monitor が quota snapshot を読んだ時刻からの経過時間。値自体が更新された時刻とは別です。 |
 | `Source` | `quota changed`、`token_count`、`transcript`、`file updated` など、quota と token source の鮮度。 |
+| `Credits` | サービスが返す場合のクレジット残高。quotaの％や獲得済みのReset Creditsとは別項目です。 |
 | `Reset Credits` | Codex の利用可能な reset credit が見つかった場合だけ表示する補助行。各券の付与日時と期限を表示します。 |
 
 ### 表示例
@@ -330,14 +357,14 @@ MIT License. See `LICENSE`.
 ```text
 AI LIMIT MONITOR
 ============================================================================
-mode: WATCH    updated: 2026-06-04T12:30:00+09:00    refresh: 15s normal
+mode: WATCH    updated: 2031-01-10T12:30:00+09:00    refresh: 15s normal
 rate limit percentages use the freshest provider quota snapshot available
 
 CLAUDE CODE    plan: pro
 ----------------------------------------------------------------------------
 Status      WATCH
 5 hours     [##########------------------------]  30% left   70% used   reset 13:40
-1 week      [####################--------------]  60% left   40% used   reset Jun 05
+1 week      [####################--------------]  60% left   40% used   reset Jan 11
 Predicted End 5 hours: after reset
 Burn Rate   12,480 tokens/min
 Breakdown   in 120,000 | out 18,400 | cache new 32,000 | cache read 410,000
@@ -346,19 +373,19 @@ Activity    last 12:29 | events 42
 Quota Read  15s ago
 Source      rate_limits online | quota changed 1m ago | context local transcript | transcript 20s ago
 
-CODEX    plan: plus
+CHATGPT / CODEX    plan: plus
 ----------------------------------------------------------------------------
 Status      OK
-5 hours     [#############---------------------]  38% left   62% used   reset 20:58
-Projected   [#############---------------------]  ~38% left   ~62% used   from quota
-1 week      [##########################--------]  75% left   25% used   reset Jun 11
-Predicted End 5 hours: 18:25
+5 hours     [#############---------------------]  38% left   62% used   reset 16:58
+1 week      [##########################--------]  75% left   25% used   reset Jan 17
+Predicted End 5 hours: 15:25
 Burn Rate   24,900 tokens/min
 Breakdown   in 850,000 | out 26,000 | cache new 0 | cache read 1,200,000
 Tokens      2,076,000 observed
 Activity    last 12:29 | events 128
 Quota Read  12s ago
-Source      quota changed 1m ago | token_count 12s ago | file updated 3s ago
+Source      ChatGPT + Codex shared quota online | quota changed 1m ago | token_count 12s ago | file updated 3s ago
+Credits     25.0 balance
 Reset Credits 2 available
   #1  granted 2031-01-01 09:00:00 +0900 | expires 2031-02-01 09:00:00 +0900
   #2  granted 2031-01-05 18:30:00 +0900 | expires 2031-02-05 18:30:00 +0900
@@ -366,17 +393,18 @@ Reset Credits 2 available
 
 ### データ取得方法
 
-| 機能 | Claude Code の取得元 | Codex の取得元 | そのデータを使う理由 |
+| 機能 | Claude Code の取得元 | ChatGPT/Codex の取得元 | そのデータを使う理由 |
 | --- | --- | --- | --- |
-| 5時間 quota % | ローカル Claude Code OAuth session で `https://api.anthropic.com/api/oauth/usage` を呼ぶ | Codex local session files の `token_count.rate_limits` のうち、長さで5時間と判定したウィンドウ | quota % は provider が持つ account/session データが必要です。ローカル token 合計だけでは subscription limit を再現できません。 |
-| 週間 quota % | 同じ Claude usage endpoint の `seven_day` | Codex local session files の `token_count.rate_limits` のうち、長さで週間と判定したウィンドウ | 週間上限は transcript 合計ではなく account window の値だからです。Codex の `primary`/`secondary` キーはどちらがどちらかを確実には表さないため、キーではなく実際のウィンドウ長（`window_minutes`）で分類しています。 |
-| reset 時刻 | Claude usage endpoint の `resets_at` | Codex local `rate_limits.*.resets_at` | reset は provider quota snapshot と一緒に出る値です。 |
+| 5時間 quota % | ローカル Claude Code OAuth session で `https://api.anthropic.com/api/oauth/usage` を呼ぶ | オンライン `account/rateLimits/read` の300分枠。失敗時はキャッシュまたはローカル記録 | quota % は provider が持つ account/session データが必要です。ローカル token 合計だけでは subscription limit を再現できません。 |
+| 週間 quota % | 同じ Claude usage endpoint の `seven_day` | オンライン `account/rateLimits/read` の10080分枠。失敗時はキャッシュまたはローカル記録 | 週間上限はaccount windowの値です。5時間・週間の区別は実際の長さで行い、`primary`/`secondary` の名前だけでは決めません。 |
+| reset 時刻 | Claude usage endpoint の `resets_at` | オンラインの `resetsAt`、またはローカル記録 | reset は provider quota snapshot と一緒に出る値です。 |
 | token breakdown | Claude Code transcript files と、存在する場合は statusLine context | Codex `token_count.info.total_token_usage` と usage records | active な token activity を低負荷に見るには、ローカルファイルが最も直接的です。 |
 | Burn Rate | timestamp 付き Claude transcript/statusLine history | timestamp 付き Codex session events | burn rate は複数のローカル観測点から計算でき、online quota call は不要です。 |
-| plan 表示 | 取得できる場合のみ Claude Code credentials metadata | 取得できる場合のみ Codex local rate-limit snapshot | plan は参考表示であり、推測表示は避けます。 |
-| Projected quota | 使いません | 5時間 quota % が変わらない間の Codex cumulative `token_count` 差分を、stale 時間と token 増分で制御して使用 | Codex は token activity が quota % より先に更新される場合があります。その遅れを、公式 quota 行を置き換えずに見えるようにします。週間枠は、現在セッションの token 差分だけで account-wide な週次変化を過大表示しやすいため推定しません。 |
+| plan 表示 | 取得できる場合のみ Claude Code credentials metadata | オンライン取得値、またはローカル記録 | plan は参考表示であり、推測表示は避けます。 |
+| Projected quota | 使いません | ローカル残量を使うときだけ、Codex cumulative `token_count` 差分を経過時間とトークン増分で制御して使用 | ローカル取得時の補助推定であり、オンライン共通残量を置き換えません。週間枠は推定しません。 |
+| クレジット残高 | 使いません | `account/rateLimits/read` が返す場合の残高 | quotaの％やReset Creditsと混同しないため別項目で表示します。 |
 | Reset credits | 使いません | 任意の ChatGPT account reset-credit endpoint。sanitize して cache | Reset credit は quota window ではありません。別表示し、残り％の計算には使いません。 |
-| 鮮度 | online cache age、statusLine capture age、transcript age | token event age と session file mtime | 表示値が live、cached、stale のどれか判断するためです。 |
+| 鮮度 | online cache age、statusLine capture age、transcript age | オンライン取得の成功時刻、ローカルtoken eventの経過時間とsession file更新時刻 | 表示値が live、cached、stale のどれか判断するためです。 |
 
 ### 抽出ロジック
 
@@ -386,7 +414,8 @@ Reset Credits 2 available
 - Claude token totals は local transcript を解析したうえで、最新の active transcript source を使います。
 - Codex token totals は active session file の最新 cumulative `token_count.info.total_token_usage` を優先します。これにより古い session を現在値へ合算しないようにします。
 - Claude quota snapshot は online usage endpoint を優先します。local statusLine の `rate_limits` は、online quota が使えない場合の fallback data として扱います。
-- quota snapshot は provider が出す `rate_limits` から抽出します。manual token limit は subscription quota % の計算には使いません。
+- ChatGPT/Codex共通残量は、オンライン成功値、最後に成功したオンラインキャッシュ、オンライン記録がない場合のローカル記録の順に選びます。
+- subscription quotaの％はproviderが返すウィンドウから取得し、manual token limitでは算出しません。
 
 ### Claude Online Usage
 
@@ -436,9 +465,27 @@ scripts\diagnose_claude_statusline.cmd
 
 statusLine capture と診断スクリプトは Windows 専用（`.cmd`）です。macOS では Claude quota は online usage endpoint からのみ取得します。
 
-### Codex Data Flow
+### ChatGPT / Codex Data Flow
 
-Codex は local session JSONL を読みます。
+利用枠を共有するアカウントでは、オンライン取得した共通残量にChatGPTとCodexの両方の消費が反映されます。[共通利用枠の公式説明](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits)に従い、インストール済みCodex CLIの[公式app-server accountインターフェース](https://learn.chatgpt.com/docs/app-server)で照会します。会話やモデルのturnは開始しません。
+
+前提条件は、`codex` が `PATH` から実行でき、残量を確認したいChatGPTアカウントでCLIにログイン済みであることです。この取得処理はAPIキーだけの認証には対応しません。ランチャーでは既定で有効ですが、Pythonモジュールを直接起動する場合は `--codex-online-usage` を指定します。
+
+| オプション | 動作 |
+| --- | --- |
+| `--codex-online-usage` | 共通残量のオンライン取得を有効にします。 |
+| `--no-codex-online-usage` | 残量をCodexのローカル記録だけから取得します。別機能のReset Credits照会には影響しません。 |
+| `--codex-online-ttl N` | 取得成功値をN秒キャッシュします。既定は60秒です。 |
+
+キャッシュが切れたら、短時間起動するstdio app-serverから共通残量を取得します。初回と、動作中に前回の認証更新から6時間以上経過した場合は、公式CLIへ認証更新を依頼します。認証エラー時も更新して1回だけ再試行します。CLI自身が保存済みの認証情報を更新することはありますが、モニターはOAuth tokenの更新処理を実装せず、tokenをquotaキャッシュに保存しません。
+
+取得失敗時は最後の成功値と成功時刻を保持し、成功済みのオンライン記録がなければローカル記録を使います。失敗理由は `Notes` に表示し、quotaが表示できる場合は `Status` を `UPDATE FAILED` にします。再起動後も待機状態を保持し、取得制限なら初回300秒、その他の失敗なら60秒から待機を始め、最大1時間まで増やします。成功履歴は最大240件です。
+
+オンライン残量にローカルトークン由来の推定を加えず、キャッシュのリセット時刻を過ぎただけで回復したとも仮定しません。返されるウィンドウはアカウントによって異なります。`Credits` はサービスが返す残高です。獲得済みの `Reset Credits` は別途照会し、quotaの残り％には加算しません。
+
+実アカウントの取得・強制認証更新・更新後の再取得を確認しました。定期認証更新の分岐は、隔離したキャッシュの更新確認時刻を古くして検証しています。ランチャーの構文は検査済みですが、対応プラットフォームすべての実動作、実時間6時間の定期更新、認証情報の自然失効を跨ぐ復旧は未検証です。
+
+トークン数・内訳・burn rate・活動時刻は、引き続きCodexのローカルsession JSONLから取得します。ChatGPTのトークン数や、共通枠の消費を製品別に分けた内訳ではありません。
 
 ```text
 Codex session directory
@@ -446,7 +493,7 @@ Codex session directory
 
 monitor は毎回、複数の新しい session candidate を読み、active source の最新 cumulative `token_count` を優先します。これにより古い session を合算せず、active session を拾える確度を上げます。ただし Codex の account UI が local JSONL より先に更新される場合があります。その差は `Source` の `quota changed`、`token_count` age、file update age で見えるようにします。
 
-`Projected` は Codex 5時間枠で常に表示します。
+`Projected` はCodex 5時間枠のローカル取得時の補助表示です。オンライン共通残量には適用しません。
 
 - `from quota`: provider の 5時間 quota が十分新しい、または local token movement が小さいため、`Projected` は公式 5時間 quota と同じ値を表示します。
 - `from token_count`: 5時間 quota % が3分以上変わらず、かつ cumulative `token_count` が履歴換算で0.5%以上動いた場合だけ、local estimate を加算します。
@@ -480,7 +527,7 @@ profiles:
 | `slow` | 30秒 |
 | `--refresh N` | 任意秒数 |
 
-画面は 15 秒ごとに更新しますが、Claude online quota は既定で 150 秒、Codex reset credit は既定で 300 秒キャッシュします。Claude/Codex の local file は画面更新ごとに読み直します。
+画面は 15 秒ごとに更新しますが、Claude online quota は既定で150秒、ChatGPT/Codex共通残量は60秒、Codex reset creditは300秒キャッシュします。Claude/Codex の local file は画面更新ごとに読み直します。
 
 ### Commands
 
@@ -505,7 +552,7 @@ run.cmd --once --full-scan
 fixture data で実行:
 
 ```cmd
-run.cmd --once --no-claude-online-usage --no-codex-reset-credits --claude-path tests\fixtures\claude-statusline.json --codex-path tests\fixtures\codex
+run.cmd --once --no-claude-online-usage --no-codex-online-usage --no-codex-reset-credits --claude-path tests\fixtures\claude-statusline.json --codex-path tests\fixtures\codex
 ```
 
 JSON output:
@@ -532,7 +579,8 @@ run.cmd --once --no-color
 テスト:
 
 ```cmd
-cmd.exe /c "set PYTHONPATH=src&& python tests\test_parser.py"
+cmd.exe /c "set PYTHONPATH=src&& python tests/test_parser.py"
+cmd.exe /c "set PYTHONPATH=src&& python -m unittest discover -s tests -p test_codex_online.py -v"
 ```
 
 ### Privacy And Limits
@@ -541,7 +589,7 @@ cmd.exe /c "set PYTHONPATH=src&& python tests\test_parser.py"
 - Claude OAuth token は usage endpoint 呼び出しにだけ使い、保存・表示・キャッシュしません。
 - Claude online quota call は model inference call ではありません。
 - Codex reset-credit lookup は既存の local Codex OAuth session を使い、sanitized credit metadata だけを cache し、quota % は変更しません。
-- Codex online/account usage endpoint は、安定した local または official source が確認できるまで使いません。Codex `Projected` はローカル推定として別表示します。
+- 共通残量はインストール済みCodex CLIとstdioで通信して取得し、ブラウザーのCookieやモデル呼び出しは使いません。保存対象はquota window・plan・サービスが返すクレジット残高・取得成功時刻・再試行状態だけです。ローカル取得だけに戻す場合は `--no-codex-online-usage`、キャッシュ期間の変更は `--codex-online-ttl N` を使います。既定60秒は暫定値です。サービスの取得回数上限は公開されていないため、制限時は待機時間を増やします。
 - 不明または壊れた local log record は skip します。
 
 ### License

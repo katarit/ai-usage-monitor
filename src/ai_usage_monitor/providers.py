@@ -13,6 +13,7 @@ CODEX_PROJECTION_MIN_STALE_SECONDS = 180
 CODEX_PROJECTION_MIN_UNREFLECTED_PERCENT = 0.5
 CODEX_PROJECTION_MAX_ADDED_PERCENT = 15.0
 CLAUDE_ONLINE_USAGE_SOURCE = "Claude online usage endpoint"
+CODEX_ONLINE_USAGE_SOURCE = "ChatGPT shared usage (Codex app-server)"
 
 
 @dataclass
@@ -165,7 +166,7 @@ def summarize(
 
     latest_rate_limits = latest_rate_limit_snapshot(name, rate_limit_snapshots or [])
     rate_limits = with_predicted_end(latest_rate_limits, rate_limit_snapshots or []) if latest_rate_limits else []
-    if name.lower() == "codex" and rate_limits:
+    if name.lower() == "codex" and rate_limits and latest_rate_limits.source != CODEX_ONLINE_USAGE_SOURCE:
         rate_limits = with_codex_projection(rate_limits, events)
     plan_type = latest_rate_limits.plan_type if latest_rate_limits else None
     limit_source = latest_rate_limits.source if latest_rate_limits else None
@@ -276,6 +277,8 @@ def codex_source_status(
 ) -> str | None:
     parts: list[str] = []
     if latest_rate_limits is not None:
+        if latest_rate_limits.source == CODEX_ONLINE_USAGE_SOURCE:
+            parts.append("ChatGPT + Codex shared quota online")
         if has_reset_passed(latest_rate_limits):
             parts.append("quota reset passed")
             parts.append("waiting provider refresh")
@@ -614,6 +617,10 @@ def parse_timestamp_from_obj(obj: dict):
 def latest_rate_limit_snapshot(name: str, snapshots: list[RateLimitSnapshot]) -> RateLimitSnapshot | None:
     if not snapshots:
         return None
+    if name.lower() == "codex":
+        online = [s for s in snapshots if s.source == CODEX_ONLINE_USAGE_SOURCE]
+        if online:
+            return max(online, key=lambda s: s.timestamp or utc_now())
     if name.lower() == "claude code":
         online_snapshots = [
             snapshot for snapshot in snapshots if snapshot.source == CLAUDE_ONLINE_USAGE_SOURCE
@@ -629,7 +636,7 @@ def with_predicted_end(
 ) -> list[RateLimitWindow]:
     windows: list[RateLimitWindow] = []
     for window in latest_snapshot.windows:
-        if reset_has_passed(window):
+        if reset_has_passed(window) and latest_snapshot.source != CODEX_ONLINE_USAGE_SOURCE:
             windows.append(
                 RateLimitWindow(
                     name=window.name,
