@@ -99,6 +99,8 @@ class ProviderSummary:
     reset_credits: list[ResetCredit] = field(default_factory=list)
     reset_credit_source: str | None = None
     notes: list[str] = field(default_factory=list)
+    quota_error: str | None = None
+    credit_balance: str | None = None
 
 
 def utc_now() -> datetime:

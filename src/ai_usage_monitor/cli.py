@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .claude_online import DEFAULT_TTL_SECONDS, load_claude_online_usage
 from .codex_reset_credits import load_codex_reset_credits
+from .codex_online import DEFAULT_TTL_SECONDS as CODEX_TTL, load_codex_online_usage
 from .providers import default_claude_provider, default_codex_provider, summarize
 from .render import render_json, render_text
 
@@ -58,6 +59,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--codex-path", action="append", type=Path, help="Codex log root or file.")
     parser.add_argument("--claude-limit-tokens", type=int, help="Manual Claude token limit for estimates.")
     parser.add_argument("--codex-limit-tokens", type=int, help="Manual Codex token limit for estimates.")
+    parser.add_argument("--codex-online-usage", action="store_true", help="Read shared ChatGPT/Codex quota through the installed Codex CLI.")
+    parser.add_argument("--no-codex-online-usage", dest="codex_online_usage", action="store_false", help="Use local Codex quota snapshots only.")
+    parser.add_argument("--codex-online-ttl", type=int, default=CODEX_TTL, help="Seconds to cache shared account quota (default: 60).")
     parser.add_argument(
         "--claude-online-usage",
         action="store_true",
@@ -125,6 +129,11 @@ def collect_summaries(args: argparse.Namespace):
         latest_files=5,
     )
     codex_reset_credits = None
+    codex_online = None
+    if args.codex_online_usage:
+        codex_online = load_codex_online_usage(home, ttl_seconds=args.codex_online_ttl)
+        codex_rate_limits.extend(codex_online.snapshots)
+        codex_notes.extend(codex_online.notes)
     if args.codex_reset_credits:
         codex_reset_credits = load_codex_reset_credits(home, ttl_seconds=args.codex_reset_credits_ttl)
         codex_notes.extend(codex_reset_credits.notes)
@@ -148,6 +157,9 @@ def collect_summaries(args: argparse.Namespace):
     if codex_reset_credits is not None:
         codex_summary.reset_credits = codex_reset_credits.credits
         codex_summary.reset_credit_source = codex_reset_credits.source
+    if codex_online is not None:
+        codex_summary.quota_error = codex_online.error
+        codex_summary.credit_balance = codex_online.credit_balance
     return [claude_summary, codex_summary]
 
 
